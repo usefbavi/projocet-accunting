@@ -1,0 +1,511 @@
+// Prisma Schema for Cloud Accounting SaaS
+// Multi-Tenant Architecture with Row-Level Security
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// Authentication & Authorization
+// ============================================
+
+model User {
+  id            String   @id @default(uuid())
+  email         String   @unique
+  password      String
+  firstName     String?  @map("first_name")
+  lastName      String?  @map("last_name")
+  phone         String?
+  isActive      Boolean  @default(true) @map("is_active")
+  tenantId      String   @map("tenant_id")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  roles         UserRole[]
+  auditLogs     AuditLog[]
+
+  @@index([tenantId])
+  @@index([email])
+  @@map("users")
+}
+
+model Role {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  description String?
+  tenantId    String?  @map("tenant_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  users       UserRole[]
+  permissions RolePermission[]
+
+  @@index([tenantId])
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  description String?
+  resource    String   // e.g., "journal_entry", "report", "person"
+  action      String   // e.g., "create", "read", "update", "delete", "approve"
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  roles       RolePermission[]
+
+  @@map("permissions")
+}
+
+model UserRole {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  roleId    String   @map("role_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role      Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, roleId])
+  @@index([userId])
+  @@index([roleId])
+  @@map("user_roles")
+}
+
+model RolePermission {
+  id           String   @id @default(uuid())
+  roleId       String   @map("role_id")
+  permissionId String   @map("permission_id")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  role         Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+  @@index([roleId])
+  @@index([permissionId])
+  @@map("role_permissions")
+}
+
+// ============================================
+// Tenant Management
+// ============================================
+
+model Tenant {
+  id          String   @id @default(uuid())
+  name        String
+  code        String   @unique
+  taxId       String?  @map("tax_id")
+  address     String?
+  phone       String?
+  email       String?
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  users       User[]
+  settings    TenantSetting?
+  persons     Person[]
+  companies   Company[]
+  accounts    ChartOfAccount[]
+  entries     JournalEntry[]
+  periods     FiscalPeriod[]
+  employees   Employee[]
+
+  @@map("tenants")
+}
+
+model TenantSetting {
+  id              String   @id @default(uuid())
+  tenantId        String   @unique @map("tenant_id")
+  fiscalYearStart String   @default("01-01") @map("fiscal_year_start") // MM-DD
+  currency        String   @default("IRR")
+  locale          String   @default("fa-IR")
+  timezone        String   @default("Asia/Tehran")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("tenant_settings")
+}
+
+// ============================================
+// Base Information
+// ============================================
+
+model Person {
+  id          String      @id @default(uuid())
+  tenantId    String      @map("tenant_id")
+  type        PersonType
+  firstName   String?     @map("first_name")
+  lastName    String?     @map("last_name")
+  companyName String?     @map("company_name")
+  nationalId  String?     @map("national_id")
+  taxId       String?     @map("tax_id")
+  phone       String?
+  email       String?
+  address     String?
+  isActive    Boolean     @default(true) @map("is_active")
+  createdAt   DateTime    @default(now()) @map("created_at")
+  updatedAt   DateTime    @updatedAt @map("updated_at")
+
+  tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  accounts    SubAccount[]
+  employees   Employee?
+
+  @@index([tenantId])
+  @@index([type])
+  @@map("persons")
+}
+
+enum PersonType {
+  CUSTOMER      // مشتری
+  SUPPLIER      // تامین‌کننده
+  EMPLOYEE      // پرسنل
+  OTHER         // سایر
+}
+
+model Company {
+  id          String   @id @default(uuid())
+  tenantId    String   @map("tenant_id")
+  name        String
+  code        String?
+  taxId       String?  @map("tax_id")
+  address     String?
+  phone       String?
+  email       String?
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  accounts    SubAccount[]
+
+  @@index([tenantId])
+  @@map("companies")
+}
+
+// ============================================
+// Chart of Accounts (کدینگ حسابداری)
+// ============================================
+
+model ChartOfAccount {
+  id            String   @id @default(uuid())
+  tenantId      String   @map("tenant_id")
+  code          String   // کد حساب
+  name          String   // نام حساب
+  parentId      String?  @map("parent_id")
+  level         Int      // سطح: 1=کل, 2=معین, 3=تفضیل1, 4=تفضیل2
+  accountType   AccountType @map("account_type")
+  isActive      Boolean  @default(true) @map("is_active")
+  isHeader      Boolean  @default(false) @map("is_header") // سرفصل (غیرقابل ثبت)
+  description   String?
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  parent        ChartOfAccount? @relation("AccountHierarchy", fields: [parentId], references: [id])
+  children      ChartOfAccount[] @relation("AccountHierarchy")
+  subAccounts   SubAccount[]
+  entryLines    JournalEntryLine[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId])
+  @@index([parentId])
+  @@index([level])
+  @@index([accountType])
+  @@map("chart_of_accounts")
+}
+
+enum AccountType {
+  ASSET         // دارایی
+  LIABILITY     // بدهی
+  EQUITY        // سرمایه
+  REVENUE       // درآمد
+  EXPENSE       // هزینه
+}
+
+// تفضیل شناور - قابل اتصال به چند معین
+model SubAccount {
+  id            String   @id @default(uuid())
+  tenantId      String   @map("tenant_id")
+  accountId     String   @map("account_id") // حساب معین
+  subAccountType SubAccountType @map("sub_account_type")
+  referenceId   String   @map("reference_id") // ID شخص یا شرکت
+  name          String   // نام تفضیل
+  code          String?  // کد تفضیل (اختیاری)
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  account       ChartOfAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  person        Person?  @relation(fields: [referenceId], references: [id], onDelete: Cascade)
+  company       Company? @relation(fields: [referenceId], references: [id], onDelete: Cascade)
+  entryLines    JournalEntryLine[]
+
+  @@unique([tenantId, accountId, subAccountType, referenceId])
+  @@index([tenantId])
+  @@index([accountId])
+  @@index([referenceId])
+  @@map("sub_accounts")
+}
+
+enum SubAccountType {
+  PERSON        // شخص
+  COMPANY       // شرکت
+  CUSTOM        // سفارشی
+}
+
+// ============================================
+// Journal Entries (اسناد حسابداری)
+// ============================================
+
+model JournalEntry {
+  id            String   @id @default(uuid())
+  tenantId      String   @map("tenant_id")
+  entryNumber   String   @map("entry_number") // شماره سند
+  referenceNumber String? @map("reference_number") // شماره عطف
+  entryDate     DateTime @map("entry_date")
+  description   String?
+  status        EntryStatus @default(DRAFT)
+  totalDebit    Decimal  @db.Decimal(18, 2) @default(0) @map("total_debit")
+  totalCredit   Decimal  @db.Decimal(18, 2) @default(0) @map("total_credit")
+  createdById   String   @map("created_by_id")
+  approvedById  String?  @map("approved_by_id")
+  approvedAt     DateTime? @map("approved_at")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdBy     User     @relation("EntryCreator", fields: [createdById], references: [id])
+  approvedBy     User?    @relation("EntryApprover", fields: [approvedById], references: [id])
+  lines         JournalEntryLine[]
+  attachments   EntryAttachment[]
+  logs          EntryLog[]
+
+  @@unique([tenantId, entryNumber])
+  @@index([tenantId])
+  @@index([entryDate])
+  @@index([status])
+  @@index([createdById])
+  @@map("journal_entries")
+}
+
+enum EntryStatus {
+  DRAFT         // پیش‌نویس
+  PENDING       // در انتظار تایید
+  APPROVED      // تایید شده
+  REJECTED      // رد شده
+  POSTED        // ثبت شده
+}
+
+model JournalEntryLine {
+  id            String   @id @default(uuid())
+  entryId       String   @map("entry_id")
+  tenantId      String   @map("tenant_id")
+  lineNumber    Int      @map("line_number")
+  accountId     String   @map("account_id")
+  subAccountId  String?  @map("sub_account_id")
+  debit         Decimal  @db.Decimal(18, 2) @default(0)
+  credit        Decimal  @db.Decimal(18, 2) @default(0)
+  description   String?
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  entry         JournalEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  account       ChartOfAccount @relation(fields: [accountId], references: [id])
+  subAccount    SubAccount? @relation(fields: [subAccountId], references: [id])
+
+  @@index([entryId])
+  @@index([tenantId])
+  @@index([accountId])
+  @@index([subAccountId])
+  @@map("journal_entry_lines")
+}
+
+model EntryAttachment {
+  id          String   @id @default(uuid())
+  entryId     String   @map("entry_id")
+  fileName    String   @map("file_name")
+  filePath    String   @map("file_path")
+  fileSize    Int      @map("file_size")
+  mimeType    String   @map("mime_type")
+  uploadedById String  @map("uploaded_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  entry       JournalEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+
+  @@index([entryId])
+  @@map("entry_attachments")
+}
+
+model EntryLog {
+  id          String   @id @default(uuid())
+  entryId     String   @map("entry_id")
+  userId      String   @map("user_id")
+  action      String   // create, update, delete, approve, reject
+  changes     Json?    // تغییرات (قبل و بعد)
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  entry       JournalEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  user        User     @relation(fields: [userId], references: [id])
+
+  @@index([entryId])
+  @@index([userId])
+  @@index([createdAt])
+  @@map("entry_logs")
+}
+
+// ============================================
+// Financial Periods (دوره‌های مالی)
+// ============================================
+
+model FiscalPeriod {
+  id            String   @id @default(uuid())
+  tenantId      String   @map("tenant_id")
+  name          String
+  startDate     DateTime @map("start_date")
+  endDate       DateTime @map("end_date")
+  status        PeriodStatus @default(OPEN)
+  openingEntryId String? @map("opening_entry_id")
+  closingEntryId String? @map("closing_entry_id")
+  closedById    String?  @map("closed_by_id")
+  closedAt      DateTime? @map("closed_at")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
+  @@index([startDate, endDate])
+  @@index([status])
+  @@map("fiscal_periods")
+}
+
+enum PeriodStatus {
+  OPEN          // باز
+  TEMP_CLOSED   // بسته موقت
+  CLOSED        // بسته دائم
+}
+
+// ============================================
+// Payroll (حقوق و دستمزد)
+// ============================================
+
+model Employee {
+  id            String   @id @default(uuid())
+  tenantId      String   @map("tenant_id")
+  personId      String   @unique @map("person_id")
+  employeeNumber String? @map("employee_number")
+  hireDate      DateTime? @map("hire_date")
+  hourlyRate    Decimal? @db.Decimal(10, 2) @map("hourly_rate")
+  monthlySalary Decimal? @db.Decimal(10, 2) @map("monthly_salary")
+  isActive      Boolean  @default(true) @map("is_active")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  person        Person   @relation(fields: [personId], references: [id], onDelete: Cascade)
+  payrollSlips  PayrollSlip[]
+  settlements   PayrollSettlement[]
+
+  @@index([tenantId])
+  @@index([personId])
+  @@map("employees")
+}
+
+model PayrollSlip {
+  id            String   @id @default(uuid())
+  tenantId      String   @map("tenant_id")
+  employeeId    String   @map("employee_id")
+  settlementId  String?  @map("settlement_id")
+  periodYear    Int      @map("period_year")
+  periodMonth   Int      @map("period_month")
+  workHours     Decimal? @db.Decimal(8, 2) @map("work_hours")
+  baseSalary    Decimal  @db.Decimal(10, 2) @map("base_salary")
+  deductions    Decimal  @db.Decimal(10, 2) @default(0)
+  additions     Decimal  @db.Decimal(10, 2) @default(0)
+  netAmount     Decimal  @db.Decimal(10, 2) @map("net_amount")
+  status        SlipStatus @default(DRAFT)
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  employee      Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  settlement    PayrollSettlement? @relation(fields: [settlementId], references: [id], onDelete: SetNull)
+
+  @@unique([tenantId, employeeId, periodYear, periodMonth])
+  @@index([tenantId])
+  @@index([employeeId])
+  @@index([settlementId])
+  @@index([periodYear, periodMonth])
+  @@map("payroll_slips")
+}
+
+enum SlipStatus {
+  DRAFT
+  CALCULATED
+  APPROVED
+  PAID
+}
+
+model PayrollSettlement {
+  id            String   @id @default(uuid())
+  tenantId      String   @map("tenant_id")
+  periodYear    Int      @map("period_year")
+  periodMonth   Int      @map("period_month")
+  totalAmount   Decimal  @db.Decimal(12, 2) @map("total_amount")
+  status        SettlementStatus @default(PENDING)
+  approvedById   String?  @map("approved_by_id")
+  approvedAt     DateTime? @map("approved_at")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  slips         PayrollSlip[]
+
+  @@unique([tenantId, periodYear, periodMonth])
+  @@index([tenantId])
+  @@index([periodYear, periodMonth])
+  @@map("payroll_settlements")
+}
+
+enum SettlementStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+// ============================================
+// Audit & Security
+// ============================================
+
+model AuditLog {
+  id          String   @id @default(uuid())
+  userId      String   @map("user_id")
+  tenantId    String?  @map("tenant_id")
+  action      String   // login, logout, create, update, delete, etc.
+  resource    String?  // journal_entry, person, account, etc.
+  resourceId  String?  @map("resource_id")
+  ipAddress   String?  @map("ip_address")
+  userAgent   String?  @map("user_agent")
+  details     Json?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  user        User     @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([tenantId])
+  @@index([action])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
